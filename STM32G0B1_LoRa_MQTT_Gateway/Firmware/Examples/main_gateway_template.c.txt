@@ -1,0 +1,92 @@
+/*
+ * Copy/adapt this main.c template into the CubeIDE-generated project.
+ * Configure symbols and GPIO names in CubeMX first.
+ * Required handles: hspi1, huart1 (SIM7600), huart2 (RS485/Modbus).
+ * Required GPIO labels: LORA_NSS, LORA_RESET, RS485_DE.
+ */
+#include "main.h"
+#include "app_config.h"
+#include "gateway_app.h"
+#include "modbus_rtu.h"
+#include <stdio.h>
+
+extern SPI_HandleTypeDef hspi1;
+extern UART_HandleTypeDef huart1;
+extern UART_HandleTypeDef huart2;
+
+static serial_port_t modem_port = {
+    .huart=&huart1, .direction_port=NULL, .direction_pin=0u,
+    .tx_timeout_ms=5000u, .rx_timeout_ms=100u
+};
+static serial_port_t modbus_port = {
+    .huart=&huart2, .direction_port=RS485_DE_GPIO_Port, .direction_pin=RS485_DE_Pin,
+    .tx_timeout_ms=1000u, .rx_timeout_ms=10u
+};
+static sx1276_t lora_radio = {
+    .hspi=&hspi1,
+    .nss_port=LORA_NSS_GPIO_Port, .nss_pin=LORA_NSS_Pin,
+    .reset_port=LORA_RESET_GPIO_Port, .reset_pin=LORA_RESET_Pin,
+    .frequency_hz=LORA_FREQUENCY_HZ,
+    .spreading_factor=LORA_SPREADING_FACTOR,
+    .bandwidth_code=LORA_BANDWIDTH_CODE,
+    .coding_rate_code=LORA_CODING_RATE_CODE,
+    .sync_word=LORA_SYNC_WORD,
+    .tx_power_dbm=LORA_TX_POWER_DBM,
+    .preamble_len=LORA_PREAMBLE_LENGTH
+};
+
+static sim7600_t modem;
+static lora_gateway_t lora_gateway;
+static gateway_app_t gateway_app;
+static modbus_rtu_server_t modbus_server;
+static uint32_t last_mqtt_retry=0u;
+static sim7600_pdp_config_t pdp = {
+    .apn=CELLULAR_APN,
+    .apn_user=CELLULAR_APN_USER,
+    .apn_password=CELLULAR_APN_PASSWORD,
+    .apn_auth=CELLULAR_APN_AUTH
+};
+
+static bool connect_mqtt(void)
+{
+    char client_id[64];
+    (void)snprintf(client_id,sizeof(client_id),"stm32-%s",DEVICE_ID);
+    if (!SIM7600_MQTTConnect(&modem,client_id,MQTT_BROKER_HOST,MQTT_BROKER_PORT,
+                             MQTT_KEEPALIVE_SECONDS,MQTT_USERNAME,MQTT_PASSWORD)) return false;
+    if (!SIM7600_MQTTSubscribe(&modem,MQTT_COMMAND_TOPIC,MQTT_QOS)) return false;
+    return true;
+}
+
+int main(void)
+{
+    HAL_Init();
+    SystemClock_Config();
+    MX_GPIO_Init();
+    MX_DMA_Init();
+    MX_SPI1_Init();
+    MX_USART1_UART_Init();
+    MX_USART2_UART_Init();
+
+    if (!SX1276_Init(&lora_radio)) Error_Handler();
+    LoraGateway_Init(&lora_gateway,&lora_radio,0u);
+    ModbusRTU_Init(&modbus_server,&modbus_port,MODBUS_DEVICE_ADDRESS);
+    SIM7600_InitStruct(&modem,&modem_port);
+    if (!SIM7600_BringUpPDP(&modem,&pdp)) {
+        /* Keep the LoRa and Modbus features alive; retry cellular setup below. */
+    } else {
+        (void)connect_mqtt();
+    }
+    GatewayApp_Init(&gateway_app,&lora_gateway,&modem);
+
+    for (;;) {
+        GatewayApp_Poll(&gateway_app);
+        ModbusRTU_Poll(&modbus_server);
+
+        if (!SIM7600_MQTTIsConnected(&modem) && (HAL_GetTick()-last_mqtt_retry)>30000u) {
+            last_mqtt_retry=HAL_GetTick();
+            SIM7600_MQTTDisconnect(&modem);
+            if (SIM7600_BringUpPDP(&modem,&pdp)) (void)connect_mqtt();
+        }
+        HAL_Delay(1u);
+    }
+}

@@ -1,0 +1,51 @@
+/* Example firmware entry points for each remote LoRa node.
+ * Give each physical node a unique NODE_ID from 1 to 20.
+ * All nodes must use the same SX1276 frequency, bandwidth, SF, CR and sync word as gateway.
+ */
+#include "main.h"
+#include "app_config.h"
+#include "lora_node_app.h"
+
+#define NODE_ID 1u /* set differently for each node */
+extern SPI_HandleTypeDef hspi1;
+static sx1276_t radio = {
+    .hspi=&hspi1, .nss_port=LORA_NSS_GPIO_Port, .nss_pin=LORA_NSS_Pin,
+    .reset_port=LORA_RESET_GPIO_Port, .reset_pin=LORA_RESET_Pin,
+    .frequency_hz=LORA_FREQUENCY_HZ, .spreading_factor=LORA_SPREADING_FACTOR,
+    .bandwidth_code=LORA_BANDWIDTH_CODE, .coding_rate_code=LORA_CODING_RATE_CODE,
+    .sync_word=LORA_SYNC_WORD, .tx_power_dbm=LORA_TX_POWER_DBM,
+    .preamble_len=LORA_PREAMBLE_LENGTH
+};
+static lora_node_app_t node;
+static uint16_t sample_counter=0u;
+static uint8_t relay_state=0u;
+
+static void read_sensors(lora_telemetry_t *sample, void *ctx)
+{
+    (void)ctx;
+    /* Replace these demonstration values with ADC/I2C/SPI sensor readings. */
+    sample->temperature_centi_c=(int16_t)(2500 + (int16_t)NODE_ID*13);
+    sample->humidity_centi_pct=(uint16_t)(5000u + NODE_ID*17u);
+    sample->battery_mv=(uint16_t)(4100u - NODE_ID*20u);
+    sample->sample_counter=++sample_counter;
+    sample->flags=relay_state;
+}
+
+static void apply_command(uint8_t command, int16_t value, void *ctx)
+{
+    (void)ctx;
+    if (command==1u) {
+        relay_state=(value!=0)?1u:0u;
+        /* Replace with HAL_GPIO_WritePin(RELAY_GPIO_Port, RELAY_Pin, ...). */
+    }
+}
+
+int main(void)
+{
+    HAL_Init(); SystemClock_Config(); MX_GPIO_Init(); MX_SPI1_Init();
+    if (!SX1276_Init(&radio)) Error_Handler();
+    LoraNode_Init(&node,&radio,NODE_ID,read_sensors,apply_command,NULL);
+    for (;;) {
+        LoraNode_RunOnce(&node,1000u); /* stays in RX and responds when gateway polls this node */
+    }
+}

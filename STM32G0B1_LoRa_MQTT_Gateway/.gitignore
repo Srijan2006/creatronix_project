@@ -1,0 +1,15 @@
+Build-host/
+__pycache__/
+*.py[cod]
+.venv/
+Debug/
+Release/
+*.elf
+*.hex
+*.bin
+*.map
+*.launch
+
+__pycache__/
+*.py[cod]
+*.jsonl
